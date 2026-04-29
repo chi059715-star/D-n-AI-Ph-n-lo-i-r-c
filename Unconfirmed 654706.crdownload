@@ -1,0 +1,726 @@
+/**
+ * EcoScan AI – script.js
+ * Hệ thống AI phân loại & quản lý rác thải
+ * Tích hợp: Teachable Machine, Chart.js, Web Speech API, LocalStorage
+ */
+
+// ═══════════════════════════════════════════════════
+//  CẤU HÌNH & HẰNG SỐ
+// ═══════════════════════════════════════════════════
+const CONFIG = {
+  confidenceThreshold: 0.65,   // Ngưỡng tin cậy tối thiểu
+  autoScanInterval: 2500,      // ms giữa mỗi lần tự động quét
+  warningThreshold: 20,        // Số lần vượt ngưỡng cảnh báo thùng
+  kFactors: {                  // Hệ số CO₂ theo kg (kg CO₂ / kg rác)
+    'Nhựa': 1.5, 'Plastic': 1.5,
+    'Giấy': 0.9, 'Paper': 0.9,
+    'Kim loại': 2.0, 'Metal': 2.0,
+    'Hữu cơ': 0.5, 'Organic': 0.5,
+    'Khác': 0.3, 'Other': 0.3
+  },
+  weightPerItem: 0.05,         // Ước tính kg/vật phẩm
+  envMessages: {
+    'Nhựa':     'Rác nhựa mất 400–1000 năm để phân huỷ. Mỗi chai bạn tái chế là một chiến thắng! 💪',
+    'Plastic':  'Rác nhựa mất 400–1000 năm để phân huỷ. Mỗi chai bạn tái chế là một chiến thắng! 💪',
+    'Giấy':     'Tái chế 1 tấn giấy tiết kiệm 17 cây xanh và 26.000 lít nước! 🌳',
+    'Paper':    'Tái chế 1 tấn giấy tiết kiệm 17 cây xanh và 26.000 lít nước! 🌳',
+    'Kim loại': 'Nhôm tái chế tiết kiệm 95% năng lượng so với sản xuất mới! ⚡',
+    'Metal':    'Nhôm tái chế tiết kiệm 95% năng lượng so với sản xuất mới! ⚡',
+    'Hữu cơ':  'Rác hữu cơ có thể ủ thành phân bón, giúp đất tơi xốp và màu mỡ! 🌱',
+    'Organic':  'Rác hữu cơ có thể ủ thành phân bón, giúp đất tơi xốp và màu mỡ! 🌱',
+    'Khác':     'Hãy cố gắng giảm thiểu rác không tái chế bằng cách chọn sản phẩm bền vững! ♻',
+    'Other':    'Hãy cố gắng giảm thiểu rác không tái chế bằng cách chọn sản phẩm bền vững! ♻'
+  },
+  binMap: {
+    'Nhựa': 'plastic', 'Plastic': 'plastic',
+    'Giấy': 'paper',   'Paper': 'paper',
+    'Kim loại': 'metal','Metal': 'metal',
+    'Hữu cơ': 'organic','Organic': 'organic',
+    'Khác': 'other',   'Other': 'other'
+  },
+  binColors: {
+    plastic: '#00c9ff', paper: '#ffcc00',
+    metal: '#888', organic: '#8B5E3C', other: '#ff4d4d'
+  },
+  speechMessages: {
+    'Nhựa':     'Đây là rác nhựa. Hãy bỏ vào thùng màu xanh dương để tái chế!',
+    'Plastic':  'Đây là rác nhựa. Hãy bỏ vào thùng màu xanh dương để tái chế!',
+    'Giấy':     'Đây là rác giấy. Hãy bỏ vào thùng màu vàng!',
+    'Paper':    'Đây là rác giấy. Hãy bỏ vào thùng màu vàng!',
+    'Kim loại': 'Đây là rác kim loại. Hãy bỏ vào thùng màu đen!',
+    'Metal':    'Đây là rác kim loại. Hãy bỏ vào thùng màu đen!',
+    'Hữu cơ':  'Đây là rác hữu cơ. Hãy bỏ vào thùng màu nâu!',
+    'Organic':  'Đây là rác hữu cơ. Hãy bỏ vào thùng màu nâu!',
+    'Khác':     'Loại rác này không tái chế được. Hãy bỏ vào thùng rác thông thường.',
+    'Other':    'Loại rác này không tái chế được. Hãy bỏ vào thùng rác thông thường.'
+  }
+};
+
+// ═══════════════════════════════════════════════════
+//  TRẠNG THÁI ỨNG DỤNG
+// ═══════════════════════════════════════════════════
+let state = {
+  model: null,
+  webcam: null,
+  isScanning: false,
+  autoScanTimer: null,
+  logData: [],
+  pieChart: null,
+  barChart: null,
+  currentFilter: 'day',
+  currentStreak: 0,
+  lastScanDate: null
+};
+
+// ═══════════════════════════════════════════════════
+//  KHỞI TẠO
+// ═══════════════════════════════════════════════════
+document.addEventListener('DOMContentLoaded', () => {
+  loadFromStorage();
+  initTabs();
+  renderLog();
+  updateQuickStats();
+  updateCharts();
+  updateEcoStats();
+  renderBadges();
+  renderLeaderboard();
+  updateNetworkStatus();
+  window.addEventListener('online', updateNetworkStatus);
+  window.addEventListener('offline', updateNetworkStatus);
+  checkBinWarnings();
+});
+
+// ═══════════════════════════════════════════════════
+//  TABS NAVIGATION
+// ═══════════════════════════════════════════════════
+function initTabs() {
+  document.querySelectorAll('.nav-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const tab = btn.dataset.tab;
+      document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('.tab-content').forEach(t => t.classList.remove('active'));
+      btn.classList.add('active');
+      document.getElementById('tab-' + tab).classList.add('active');
+      if (tab === 'dashboard') { updateCharts(); generateReport(); generateRecommendations(); }
+      if (tab === 'eco') { updateEcoStats(); renderBadges(); }
+    });
+  });
+}
+
+// ═══════════════════════════════════════════════════
+//  TẢI MÔ HÌNH TEACHABLE MACHINE
+// ═══════════════════════════════════════════════════
+async function loadModel() {
+  const urlInput = document.getElementById('modelURL').value.trim();
+  if (!urlInput) { showToast('Vui lòng nhập URL mô hình!', 'error'); return; }
+  
+  const statusEl = document.getElementById('modelStatus');
+  const dot = statusEl.querySelector('.dot');
+  statusEl.innerHTML = '<span class="dot loading"></span> Đang tải mô hình...';
+
+  try {
+    const modelURL     = urlInput.endsWith('/') ? urlInput + 'model.json'    : urlInput + '/model.json';
+    const metadataURL  = urlInput.endsWith('/') ? urlInput + 'metadata.json' : urlInput + '/metadata.json';
+
+    state.model = await tmImage.load(modelURL, metadataURL);
+    statusEl.innerHTML = '<span class="dot ready"></span> Mô hình sẵn sàng ✓';
+    showToast('✅ Mô hình đã tải thành công!', 'success');
+    document.getElementById('startBtn').disabled = false;
+  } catch (err) {
+    statusEl.innerHTML = '<span class="dot loading"></span> Lỗi tải mô hình';
+    showToast('❌ Không thể tải mô hình. Kiểm tra URL!', 'error');
+    console.error(err);
+  }
+}
+
+// ═══════════════════════════════════════════════════
+//  CAMERA
+// ═══════════════════════════════════════════════════
+async function startCamera() {
+  if (!state.model) {
+    showToast('⚠ Hãy tải mô hình trước!', 'warning');
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+    const videoEl = document.getElementById('webcam');
+    videoEl.srcObject = stream;
+    videoEl.style.display = 'block';
+    document.getElementById('cameraPlaceholder').style.display = 'none';
+    document.getElementById('scanOverlay').classList.add('active');
+
+    state.isScanning = true;
+    document.getElementById('startBtn').disabled = true;
+    document.getElementById('stopBtn').disabled = false;
+    document.getElementById('captureBtn').disabled = false;
+
+    // Auto scan nếu được bật
+    checkAutoScan();
+    showToast('📷 Camera đã bật!', 'success');
+  } catch (err) {
+    showToast('❌ Không thể truy cập camera: ' + err.message, 'error');
+  }
+}
+
+function stopCamera() {
+  const videoEl = document.getElementById('webcam');
+  if (videoEl.srcObject) {
+    videoEl.srcObject.getTracks().forEach(t => t.stop());
+    videoEl.srcObject = null;
+  }
+  videoEl.style.display = 'none';
+  document.getElementById('cameraPlaceholder').style.display = 'flex';
+  document.getElementById('scanOverlay').classList.remove('active');
+  clearInterval(state.autoScanTimer);
+  state.isScanning = false;
+  document.getElementById('startBtn').disabled = false;
+  document.getElementById('stopBtn').disabled = true;
+  document.getElementById('captureBtn').disabled = true;
+  showToast('⏹ Camera đã dừng', 'warning');
+}
+
+function checkAutoScan() {
+  clearInterval(state.autoScanTimer);
+  if (document.getElementById('autoScanToggle').checked && state.isScanning) {
+    state.autoScanTimer = setInterval(() => {
+      if (state.isScanning) captureAndClassify(true);
+    }, CONFIG.autoScanInterval);
+  }
+}
+
+document.getElementById('autoScanToggle').addEventListener('change', checkAutoScan);
+
+// ═══════════════════════════════════════════════════
+//  PHÂN LOẠI
+// ═══════════════════════════════════════════════════
+async function captureAndClassify(auto = false) {
+  if (!state.model || !state.isScanning) return;
+
+  const video = document.getElementById('webcam');
+  const canvas = document.getElementById('canvas');
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+  canvas.getContext('2d').drawImage(video, 0, 0);
+
+  try {
+    const predictions = await state.model.predict(canvas);
+    displayPredictions(predictions, auto);
+  } catch (err) {
+    console.error('Lỗi phân loại:', err);
+  }
+}
+
+function displayPredictions(predictions, auto) {
+  const sorted = [...predictions].sort((a, b) => b.probability - a.probability);
+  const top = sorted[0];
+
+  // Hiển thị thanh confidence
+  const barsEl = document.getElementById('predBars');
+  barsEl.innerHTML = sorted.map(p => `
+    <div class="pred-bar-item">
+      <div class="pred-bar-label">
+        <span>${p.className}</span>
+        <span>${(p.probability * 100).toFixed(1)}%</span>
+      </div>
+      <div class="pred-bar-track">
+        <div class="pred-bar-fill" style="width:${(p.probability * 100).toFixed(1)}%; background:${p.className === top.className ? 'var(--accent)' : 'var(--muted)'}"></div>
+      </div>
+    </div>
+  `).join('');
+
+  const conf = top.probability;
+  const categoryEl = document.getElementById('predCategory');
+  const confEl = document.getElementById('predConfidence');
+
+  if (conf >= CONFIG.confidenceThreshold) {
+    categoryEl.textContent = top.className;
+    confEl.textContent = `Độ tin cậy: ${(conf * 100).toFixed(1)}%`;
+    categoryEl.style.color = 'var(--accent)';
+
+    // Kích hoạt bin tương ứng
+    activateBin(top.className);
+    showGuidance(top.className);
+    if (document.getElementById('audioToggle').checked && !auto) {
+      speak(CONFIG.speechMessages[top.className] || `Đây là ${top.className}`);
+    }
+    // Ghi log
+    logEntry(top.className, conf, true);
+    updateQuickStats();
+    checkBinWarnings();
+  } else {
+    categoryEl.textContent = 'Không rõ';
+    confEl.textContent = `Độ tin cậy thấp: ${(conf * 100).toFixed(1)}%`;
+    categoryEl.style.color = 'var(--muted)';
+    if (!auto) logEntry(top.className, conf, false);
+  }
+}
+
+// ═══════════════════════════════════════════════════
+//  GIAO DIỆN KẾT QUẢ
+// ═══════════════════════════════════════════════════
+function activateBin(category) {
+  document.querySelectorAll('.bin').forEach(b => b.classList.remove('active'));
+  const binKey = CONFIG.binMap[category];
+  if (binKey) {
+    const binEl = document.getElementById('bin-' + binKey);
+    if (binEl) binEl.classList.add('active');
+  }
+}
+
+function showGuidance(category) {
+  const arrows = { plastic: '← Thùng XANH DƯƠNG', paper: '← Thùng VÀNG', metal: '← Thùng ĐEN', organic: '← Thùng NÂU', other: '→ Thùng ĐỎ' };
+  const binKey = CONFIG.binMap[category] || 'other';
+  document.getElementById('guidanceArrow').textContent = '⬇';
+  document.getElementById('guidanceText').textContent = `${category} – ${arrows[binKey] || 'Thùng rác thông thường'}`;
+  document.getElementById('envMessage').textContent = CONFIG.envMessages[category] || '';
+}
+
+// ═══════════════════════════════════════════════════
+//  GHI LOG
+// ═══════════════════════════════════════════════════
+function logEntry(category, confidence, success) {
+  const entry = {
+    id: Date.now(),
+    time: new Date().toISOString(),
+    category,
+    confidence: (confidence * 100).toFixed(1),
+    success
+  };
+  state.logData.unshift(entry);
+  saveToStorage();
+  renderLog();
+  updateCharts();
+  updateEcoStats();
+  checkBadges();
+}
+
+function renderLog(filter = '') {
+  const tbody = document.getElementById('logBody');
+  let data = state.logData;
+  if (filter) data = data.filter(e =>
+    e.category.toLowerCase().includes(filter.toLowerCase()) ||
+    new Date(e.time).toLocaleString('vi').includes(filter)
+  );
+
+  if (data.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="6" class="empty-row">Chưa có dữ liệu phân loại.</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = data.map((e, i) => `
+    <tr>
+      <td>#${state.logData.length - i}</td>
+      <td>${new Date(e.time).toLocaleString('vi-VN')}</td>
+      <td>${e.category}</td>
+      <td>${e.confidence}%</td>
+      <td><span class="badge-status ${e.success ? 'badge-success' : 'badge-fail'}">${e.success ? '✓ Thành công' : '✗ Thất bại'}</span></td>
+      <td><button class="del-btn" onclick="deleteEntry(${e.id})">🗑</button></td>
+    </tr>
+  `).join('');
+}
+
+function filterLog() {
+  renderLog(document.getElementById('logSearch').value);
+}
+
+function deleteEntry(id) {
+  state.logData = state.logData.filter(e => e.id !== id);
+  saveToStorage();
+  renderLog();
+  updateQuickStats();
+  updateCharts();
+  showToast('🗑 Đã xóa bản ghi', 'warning');
+}
+
+function clearLog() {
+  if (!confirm('Xác nhận xóa toàn bộ nhật ký?')) return;
+  state.logData = [];
+  saveToStorage();
+  renderLog();
+  updateQuickStats();
+  updateCharts();
+  showToast('🗑 Đã xóa toàn bộ nhật ký', 'warning');
+}
+
+// ═══════════════════════════════════════════════════
+//  THỐNG KÊ NHANH
+// ═══════════════════════════════════════════════════
+function updateQuickStats() {
+  const today = new Date().toDateString();
+  const todayCount = state.logData.filter(e => new Date(e.time).toDateString() === today && e.success).length;
+  const successData = state.logData.filter(e => e.success);
+  const avgConf = successData.length
+    ? (successData.reduce((s, e) => s + parseFloat(e.confidence), 0) / successData.length).toFixed(1)
+    : '--';
+
+  document.getElementById('statTotal').textContent = successData.length;
+  document.getElementById('statToday').textContent = todayCount;
+  document.getElementById('statAccuracy').textContent = avgConf + (avgConf !== '--' ? '%' : '');
+  document.getElementById('statStreak').textContent = calcStreak();
+}
+
+function calcStreak() {
+  const dates = [...new Set(state.logData.filter(e => e.success).map(e => new Date(e.time).toDateString()))];
+  if (!dates.length) return 0;
+  let streak = 0;
+  let current = new Date();
+  for (let i = 0; i < 365; i++) {
+    if (dates.includes(current.toDateString())) {
+      streak++;
+      current.setDate(current.getDate() - 1);
+    } else break;
+  }
+  return streak;
+}
+
+// ═══════════════════════════════════════════════════
+//  BIỂU ĐỒ CHART.JS
+// ═══════════════════════════════════════════════════
+function filterStats(period, btn) {
+  state.currentFilter = period;
+  document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  updateCharts();
+  generateReport();
+  generateRecommendations();
+}
+
+function getFilteredData() {
+  const now = new Date();
+  return state.logData.filter(e => {
+    const d = new Date(e.time);
+    if (state.currentFilter === 'day')   return d.toDateString() === now.toDateString();
+    if (state.currentFilter === 'week')  return (now - d) < 7 * 86400000;
+    if (state.currentFilter === 'month') return d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear();
+    return true;
+  }).filter(e => e.success);
+}
+
+function getCategoryCounts(data) {
+  const counts = {};
+  data.forEach(e => { counts[e.category] = (counts[e.category] || 0) + 1; });
+  return counts;
+}
+
+function updateCharts() {
+  const data = getFilteredData();
+  const counts = getCategoryCounts(data);
+  const labels = Object.keys(counts);
+  const values = Object.values(counts);
+  const colors = labels.map(l => {
+    const binKey = CONFIG.binMap[l] || 'other';
+    return CONFIG.binColors[binKey] || '#888';
+  });
+
+  // PIE
+  if (state.pieChart) state.pieChart.destroy();
+  const pieCtx = document.getElementById('pieChart').getContext('2d');
+  state.pieChart = new Chart(pieCtx, {
+    type: 'doughnut',
+    data: {
+      labels: labels.length ? labels : ['Chưa có dữ liệu'],
+      datasets: [{ data: values.length ? values : [1], backgroundColor: colors.length ? colors : ['#1e3028'], borderWidth: 0 }]
+    },
+    options: {
+      plugins: {
+        legend: { labels: { color: '#e8f5ee', font: { family: 'Syne' } } }
+      },
+      cutout: '60%'
+    }
+  });
+
+  // BAR – theo giờ (day) hoặc theo ngày (week/month)
+  const barData = buildBarData(data);
+  if (state.barChart) state.barChart.destroy();
+  const barCtx = document.getElementById('barChart').getContext('2d');
+  state.barChart = new Chart(barCtx, {
+    type: 'bar',
+    data: {
+      labels: barData.labels,
+      datasets: [{
+        label: 'Số lần phân loại',
+        data: barData.values,
+        backgroundColor: '#39ff8c44',
+        borderColor: '#39ff8c',
+        borderWidth: 2,
+        borderRadius: 6
+      }]
+    },
+    options: {
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { ticks: { color: '#5a7a65', font: { family: 'Space Mono', size: 10 } }, grid: { color: '#1e3028' } },
+        y: { ticks: { color: '#5a7a65', font: { family: 'Space Mono', size: 10 } }, grid: { color: '#1e3028' }, beginAtZero: true }
+      }
+    }
+  });
+}
+
+function buildBarData(data) {
+  const labels = [], values = [];
+  if (state.currentFilter === 'day') {
+    for (let h = 0; h < 24; h++) {
+      labels.push(h + 'h');
+      values.push(data.filter(e => new Date(e.time).getHours() === h).length);
+    }
+  } else if (state.currentFilter === 'week') {
+    const days = ['CN','T2','T3','T4','T5','T6','T7'];
+    for (let d = 6; d >= 0; d--) {
+      const dt = new Date(); dt.setDate(dt.getDate() - d);
+      labels.push(days[dt.getDay()]);
+      values.push(data.filter(e => new Date(e.time).toDateString() === dt.toDateString()).length);
+    }
+  } else {
+    const now = new Date();
+    const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+    for (let d = 1; d <= daysInMonth; d++) {
+      labels.push(d + '');
+      values.push(data.filter(e => {
+        const ed = new Date(e.time);
+        return ed.getDate() === d && ed.getMonth() === now.getMonth();
+      }).length);
+    }
+  }
+  return { labels, values };
+}
+
+// ═══════════════════════════════════════════════════
+//  KHUYẾN NGHỊ THÙNG RÁC
+// ═══════════════════════════════════════════════════
+function generateRecommendations() {
+  const data = getFilteredData();
+  const el = document.getElementById('recommendations');
+  if (data.length < 5) {
+    el.innerHTML = '<p class="muted">Dữ liệu chưa đủ. Hãy phân loại ít nhất 5 lần.</p>';
+    return;
+  }
+  const counts = getCategoryCounts(data);
+  const total = data.length;
+  const recs = [];
+
+  Object.entries(counts).forEach(([cat, cnt]) => {
+    const pct = (cnt / total * 100).toFixed(0);
+    if (pct >= 40) recs.push({ icon: '🗑', title: `Cần thêm thùng ${cat}`, desc: `${cat} chiếm ${pct}% tổng rác. Nên đặt thêm ít nhất 1 thùng ${cat} hoặc thay bằng thùng dung tích lớn hơn.` });
+    if (pct >= 25 && pct < 40) recs.push({ icon: '⚠', title: `Theo dõi thùng ${cat}`, desc: `${cat} chiếm ${pct}%. Cần theo dõi và đổ thùng thường xuyên hơn.` });
+  });
+
+  if (!recs.length) recs.push({ icon: '✅', title: 'Phân bổ tốt!', desc: 'Rác đang được phân bổ đều. Không cần thêm thùng mới. Duy trì tốt nhé!' });
+
+  el.innerHTML = recs.map(r => `
+    <div class="rec-item">
+      <div class="rec-icon">${r.icon}</div>
+      <div>
+        <div class="rec-title">${r.title}</div>
+        <div class="rec-desc">${r.desc}</div>
+      </div>
+    </div>
+  `).join('');
+}
+
+// ═══════════════════════════════════════════════════
+//  CẢNH BÁO ĐẦY THÙNG
+// ═══════════════════════════════════════════════════
+function checkBinWarnings() {
+  const today = state.logData.filter(e => new Date(e.time).toDateString() === new Date().toDateString() && e.success);
+  const counts = getCategoryCounts(today);
+  const warnEl = document.getElementById('binWarnings');
+  const warnings = [];
+
+  Object.entries(counts).forEach(([cat, cnt]) => {
+    if (cnt >= CONFIG.warningThreshold) {
+      warnings.push(`⚠ Thùng <strong>${cat}</strong> có thể sắp đầy (${cnt} lần hôm nay). Hãy kiểm tra và đổ thùng!`);
+    }
+  });
+
+  warnEl.innerHTML = warnings.map(w => `<div class="warning-item">${w}</div>`).join('');
+}
+
+// ═══════════════════════════════════════════════════
+//  BÁO CÁO TỰ ĐỘNG
+// ═══════════════════════════════════════════════════
+function generateReport() {
+  const data = getFilteredData();
+  const el = document.getElementById('reportBox');
+  if (!data.length) { el.textContent = 'Chưa có dữ liệu.'; return; }
+
+  const counts = getCategoryCounts(data);
+  const total = data.length;
+  const topCat = Object.entries(counts).sort((a,b) => b[1]-a[1])[0];
+  const periodLabel = { day: 'hôm nay', week: 'tuần này', month: 'tháng này' }[state.currentFilter];
+
+  let report = `📊 BÁO CÁO PHÂN LOẠI RÁC – ${periodLabel.toUpperCase()}\n`;
+  report += `${'─'.repeat(40)}\n`;
+  report += `Tổng số lần phân loại: ${total}\n\n`;
+  report += `Phân bổ theo loại:\n`;
+  Object.entries(counts).forEach(([k, v]) => {
+    report += `  ${k}: ${v} lần (${(v/total*100).toFixed(1)}%)\n`;
+  });
+  report += `\nLoại rác chiếm đa số: ${topCat[0]} (${topCat[1]} lần)\n`;
+
+  const co2 = data.reduce((s, e) => s + (CONFIG.kFactors[e.category] || 0.3) * CONFIG.weightPerItem, 0);
+  report += `CO₂ ước tính giảm thiểu: ${co2.toFixed(2)} kg\n`;
+  report += `\nKhuyến nghị: ${topCat[1]/total > 0.4 ? `Cần thêm thùng ${topCat[0]}` : 'Phân bổ tốt, duy trì tiếp!'}\n`;
+
+  el.textContent = report;
+}
+
+// ═══════════════════════════════════════════════════
+//  ECO IMPACT
+// ═══════════════════════════════════════════════════
+function updateEcoStats() {
+  const success = state.logData.filter(e => e.success);
+  let co2 = 0, energy = 0, water = 0;
+
+  success.forEach(e => {
+    const k = CONFIG.kFactors[e.category] || 0.3;
+    const m = CONFIG.weightPerItem;
+    co2    += k * m;
+    energy += m * 5;    // ~5 kWh/kg vật liệu tái chế (ước tính)
+    water  += m * 100;  // ~100L/kg
+  });
+
+  const trees = (co2 / 21).toFixed(1); // 1 cây hấp thu ~21 kg CO₂/năm
+
+  document.getElementById('co2Saved').textContent    = co2.toFixed(2) + ' kg';
+  document.getElementById('treeSaved').textContent   = trees;
+  document.getElementById('energySaved').textContent = energy.toFixed(1) + ' kWh';
+  document.getElementById('waterSaved').textContent  = water.toFixed(0) + ' L';
+}
+
+// ═══════════════════════════════════════════════════
+//  BADGES & GAMIFICATION
+// ═══════════════════════════════════════════════════
+const BADGES = [
+  { id: 'first',    emoji: '🌱', name: 'Bắt đầu xanh',     desc: 'Phân loại rác lần đầu',              check: (d) => d.length >= 1 },
+  { id: 'ten',      emoji: '🔟', name: 'Thập toàn',          desc: 'Phân loại 10 lần thành công',        check: (d) => d.length >= 10 },
+  { id: 'fifty',    emoji: '🌳', name: 'Rừng xanh',          desc: 'Phân loại 50 lần thành công',        check: (d) => d.length >= 50 },
+  { id: 'streak7',  emoji: '🔥', name: '7 ngày liên tiếp',   desc: 'Phân loại 7 ngày liên tiếp',         check: (d) => calcStreak() >= 7 },
+  { id: 'plastic10',emoji: '♻', name: 'Chiến binh nhựa',    desc: 'Phân loại 10 lần rác nhựa',          check: (d) => d.filter(e => e.category==='Nhựa'||e.category==='Plastic').length >= 10 },
+  { id: 'carbon1',  emoji: '💨', name: 'Carbon Hero',         desc: 'Giảm 1 kg CO₂',                     check: (d) => d.reduce((s,e)=>(CONFIG.kFactors[e.category]||0.3)*CONFIG.weightPerItem+s,0) >= 1 },
+  { id: 'organic5', emoji: '🌿', name: 'Xanh hữu cơ',        desc: 'Phân loại 5 lần rác hữu cơ',         check: (d) => d.filter(e => e.category==='Hữu cơ'||e.category==='Organic').length >= 5 },
+  { id: 'hundred',  emoji: '🏆', name: 'Đại sứ Xanh',        desc: 'Phân loại 100 lần thành công',       check: (d) => d.length >= 100 },
+  { id: 'alltype',  emoji: '🎯', name: 'Đa năng',             desc: 'Phân loại đủ 4 loại rác chính',      check: (d) => { const cats = new Set(d.map(e=>CONFIG.binMap[e.category])); return cats.size >= 4; } }
+];
+
+function checkBadges() {
+  const success = state.logData.filter(e => e.success);
+  const earned = JSON.parse(localStorage.getItem('ecoscan_badges') || '[]');
+  let newEarned = false;
+  BADGES.forEach(b => {
+    if (!earned.includes(b.id) && b.check(success)) {
+      earned.push(b.id);
+      newEarned = true;
+      showToast(`🏅 Huy hiệu mới: ${b.emoji} ${b.name}!`, 'success');
+    }
+  });
+  if (newEarned) localStorage.setItem('ecoscan_badges', JSON.stringify(earned));
+}
+
+function renderBadges() {
+  const earned = JSON.parse(localStorage.getItem('ecoscan_badges') || '[]');
+  const success = state.logData.filter(e => e.success);
+  document.getElementById('badgesGrid').innerHTML = BADGES.map(b => {
+    const isEarned = earned.includes(b.id) || b.check(success);
+    return `
+    <div class="badge-item ${isEarned ? 'earned' : 'locked'}">
+      ${isEarned ? '<span class="badge-earned-tag">ĐẠT</span>' : ''}
+      <div class="badge-emoji">${b.emoji}</div>
+      <div class="badge-name">${b.name}</div>
+      <div class="badge-desc">${b.desc}</div>
+    </div>`;
+  }).join('');
+}
+
+function renderLeaderboard() {
+  // Demo leaderboard
+  const lb = [
+    { name: 'Bạn (Khách)', score: state.logData.filter(e => e.success).length * 10 },
+    { name: 'Nguyễn An',   score: 1450 },
+    { name: 'Trần Bình',   score: 1200 },
+    { name: 'Lê Châu',     score: 980  },
+    { name: 'Phạm Dung',   score: 750  }
+  ].sort((a,b) => b.score - a.score);
+
+  const ranks = ['gold','silver','bronze','',''];
+  document.getElementById('leaderboard').innerHTML = lb.map((u,i) => `
+    <div class="lb-item">
+      <div class="lb-rank ${ranks[i]||''}">${['🥇','🥈','🥉'][i]||('#'+(i+1))}</div>
+      <div class="lb-name">${u.name}</div>
+      <div class="lb-score">${u.score} điểm</div>
+    </div>
+  `).join('');
+}
+
+// ═══════════════════════════════════════════════════
+//  XUẤT CSV
+// ═══════════════════════════════════════════════════
+function exportCSV() {
+  if (!state.logData.length) { showToast('Không có dữ liệu để xuất!', 'warning'); return; }
+
+  const headers = ['STT', 'Thời gian', 'Loại rác', 'Độ tin cậy (%)', 'Trạng thái'];
+  const rows = state.logData.map((e, i) => [
+    i + 1,
+    new Date(e.time).toLocaleString('vi-VN'),
+    e.category,
+    e.confidence,
+    e.success ? 'Thành công' : 'Thất bại'
+  ]);
+
+  const csv = [headers, ...rows].map(r => r.join(',')).join('\n');
+  const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `ecoscan_log_${new Date().toISOString().slice(0,10)}.csv`;
+  link.click();
+  URL.revokeObjectURL(url);
+  showToast('📥 Đã xuất CSV thành công!', 'success');
+}
+
+// ═══════════════════════════════════════════════════
+//  PHÁT ÂM THANH (Web Speech API)
+// ═══════════════════════════════════════════════════
+function speak(text) {
+  if (!window.speechSynthesis) return;
+  window.speechSynthesis.cancel();
+  const utter = new SpeechSynthesisUtterance(text);
+  utter.lang = 'vi-VN';
+  utter.rate = 0.95;
+  utter.volume = 0.9;
+  window.speechSynthesis.speak(utter);
+}
+
+// ═══════════════════════════════════════════════════
+//  LOCAL STORAGE
+// ═══════════════════════════════════════════════════
+function saveToStorage() {
+  localStorage.setItem('ecoscan_log', JSON.stringify(state.logData));
+}
+
+function loadFromStorage() {
+  const raw = localStorage.getItem('ecoscan_log');
+  state.logData = raw ? JSON.parse(raw) : [];
+}
+
+// ═══════════════════════════════════════════════════
+//  TOAST NOTIFICATION
+// ═══════════════════════════════════════════════════
+let toastTimer;
+function showToast(msg, type = 'success') {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.className = `toast show ${type}`;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.className = 'toast'; }, 3500);
+}
+
+// ═══════════════════════════════════════════════════
+//  TRẠNG THÁI MẠNG
+// ═══════════════════════════════════════════════════
+function updateNetworkStatus() {
+  const online = navigator.onLine;
+  const dot  = document.getElementById('statusDot');
+  const text = document.getElementById('statusText');
+  dot.className  = 'status-dot' + (online ? ' online' : '');
+  text.textContent = online ? 'Online' : 'Offline';
+}

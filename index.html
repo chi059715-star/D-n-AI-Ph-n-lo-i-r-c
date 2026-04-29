@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>EcoScan AI – Hệ thống Phân loại Rác Thông Minh</title>
+  <link rel="stylesheet" href="style.css" />
+  <!-- Chart.js -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <!-- Teachable Machine Image Library -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@latest/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@latest/dist/teachablemachine-image.min.js"></script>
+  <!-- Google Fonts -->
+  <link href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=Syne:wght@400;600;800&display=swap" rel="stylesheet"/>
+</head>
+<body>
+
+<!-- HEADER -->
+<header class="header">
+  <div class="header-inner">
+    <div class="logo">
+      <span class="logo-icon">♻</span>
+      <span class="logo-text">EcoScan<span class="accent">AI</span></span>
+    </div>
+    <nav class="nav-tabs">
+      <button class="nav-btn active" data-tab="scan">📷 Quét Rác</button>
+      <button class="nav-btn" data-tab="dashboard">📊 Dashboard</button>
+      <button class="nav-btn" data-tab="log">📋 Nhật Ký</button>
+      <button class="nav-btn" data-tab="eco">🌿 Eco Impact</button>
+    </nav>
+    <div class="header-right">
+      <span class="status-dot" id="statusDot"></span>
+      <span class="status-text" id="statusText">Offline</span>
+    </div>
+  </div>
+</header>
+
+<!-- MAIN -->
+<main class="main">
+
+  <!-- ======================== TAB: SCAN ======================== -->
+  <section class="tab-content active" id="tab-scan">
+    <div class="scan-layout">
+
+      <!-- Camera Panel -->
+      <div class="panel camera-panel">
+        <div class="panel-header">
+          <h2>🎯 Nhận Diện Thời Gian Thực</h2>
+          <div class="model-status" id="modelStatus">
+            <span class="dot loading"></span> Chưa tải mô hình
+          </div>
+        </div>
+
+        <!-- Model URL Input -->
+        <div class="model-input-row">
+          <input type="text" id="modelURL" placeholder="Dán URL mô hình Teachable Machine vào đây..."
+            value="https://teachablemachine.withgoogle.com/models/YOUR_MODEL_ID/" />
+          <button class="btn-primary" id="loadModelBtn" onclick="loadModel()">Tải Mô Hình</button>
+        </div>
+
+        <!-- Camera View -->
+        <div class="camera-wrapper" id="cameraWrapper">
+          <div class="camera-placeholder" id="cameraPlaceholder">
+            <div class="camera-icon">📷</div>
+            <p>Nhấn "Bắt đầu Camera" để kích hoạt</p>
+          </div>
+          <video id="webcam" autoplay playsinline></video>
+          <canvas id="canvas" style="display:none"></canvas>
+          <div class="scan-overlay" id="scanOverlay">
+            <div class="scan-line"></div>
+            <div class="corner tl"></div>
+            <div class="corner tr"></div>
+            <div class="corner bl"></div>
+            <div class="corner br"></div>
+          </div>
+        </div>
+
+        <!-- Camera Controls -->
+        <div class="camera-controls">
+          <button class="btn-primary" id="startBtn" onclick="startCamera()">▶ Bắt đầu Camera</button>
+          <button class="btn-danger" id="stopBtn" onclick="stopCamera()" disabled>⏹ Dừng</button>
+          <button class="btn-secondary" id="captureBtn" onclick="captureAndClassify()" disabled>📸 Chụp & Phân Loại</button>
+        </div>
+
+        <!-- Prediction Display -->
+        <div class="prediction-box" id="predictionBox">
+          <div class="pred-category" id="predCategory">--</div>
+          <div class="pred-confidence" id="predConfidence">Độ tin cậy: --%</div>
+          <div class="pred-bars" id="predBars"></div>
+        </div>
+      </div>
+
+      <!-- Result + Guidance Panel -->
+      <div class="panel result-panel">
+        <div class="panel-header">
+          <h2>🗑️ Hướng Dẫn Phân Loại</h2>
+        </div>
+
+        <!-- Bin Indicator -->
+        <div class="bin-display" id="binDisplay">
+          <div class="bin-container">
+            <div class="bin" id="bin-plastic" data-label="Nhựa">
+              <div class="bin-icon">🔵</div>
+              <div class="bin-lid"></div>
+              <div class="bin-body"></div>
+              <span>Nhựa / Tái chế</span>
+            </div>
+            <div class="bin" id="bin-paper" data-label="Giấy">
+              <div class="bin-icon">🟡</div>
+              <div class="bin-lid"></div>
+              <div class="bin-body"></div>
+              <span>Giấy</span>
+            </div>
+            <div class="bin" id="bin-metal" data-label="Kim loại">
+              <div class="bin-icon">⚫</div>
+              <div class="bin-lid"></div>
+              <div class="bin-body"></div>
+              <span>Kim loại</span>
+            </div>
+            <div class="bin" id="bin-organic" data-label="Hữu cơ">
+              <div class="bin-icon">🟤</div>
+              <div class="bin-lid"></div>
+              <div class="bin-body"></div>
+              <span>Hữu cơ</span>
+            </div>
+            <div class="bin" id="bin-other" data-label="Khác">
+              <div class="bin-icon">🔴</div>
+              <div class="bin-lid"></div>
+              <div class="bin-body"></div>
+              <span>Không tái chế</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Guidance Message -->
+        <div class="guidance-card" id="guidanceCard">
+          <div class="guidance-arrow" id="guidanceArrow">⬇</div>
+          <div class="guidance-text" id="guidanceText">
+            Hãy đưa rác trước camera để bắt đầu phân loại
+          </div>
+          <div class="env-message" id="envMessage"></div>
+        </div>
+
+        <!-- Audio Toggle -->
+        <div class="audio-row">
+          <label class="toggle-label">
+            <input type="checkbox" id="audioToggle" checked />
+            <span class="toggle-slider"></span>
+            🔊 Phản hồi âm thanh
+          </label>
+          <label class="toggle-label">
+            <input type="checkbox" id="autoScanToggle" />
+            <span class="toggle-slider"></span>
+            🔄 Tự động quét
+          </label>
+        </div>
+
+        <!-- Bin Fill Warning -->
+        <div class="bin-warnings" id="binWarnings"></div>
+
+        <!-- Quick Stats -->
+        <div class="quick-stats">
+          <div class="stat-box">
+            <div class="stat-num" id="statTotal">0</div>
+            <div class="stat-label">Tổng phân loại</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-num" id="statToday">0</div>
+            <div class="stat-label">Hôm nay</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-num" id="statAccuracy">--%</div>
+            <div class="stat-label">Tin cậy TB</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-num" id="statStreak">0</div>
+            <div class="stat-label">Ngày liên tiếp 🔥</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================== TAB: DASHBOARD ======================== -->
+  <section class="tab-content" id="tab-dashboard">
+    <div class="dashboard-layout">
+
+      <div class="panel">
+        <div class="panel-header">
+          <h2>📊 Thống Kê Phân Loại</h2>
+          <div class="filter-row">
+            <button class="filter-btn active" onclick="filterStats('day', this)">Hôm nay</button>
+            <button class="filter-btn" onclick="filterStats('week', this)">Tuần</button>
+            <button class="filter-btn" onclick="filterStats('month', this)">Tháng</button>
+          </div>
+        </div>
+        <div class="charts-row">
+          <div class="chart-box">
+            <h3>Tỉ lệ phân loại</h3>
+            <canvas id="pieChart"></canvas>
+          </div>
+          <div class="chart-box">
+            <h3>Theo thời gian</h3>
+            <canvas id="barChart"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <!-- Recommendations -->
+      <div class="panel">
+        <div class="panel-header">
+          <h2>💡 Khuyến Nghị Thùng Rác</h2>
+        </div>
+        <div class="recommendations" id="recommendations">
+          <p class="muted">Dữ liệu chưa đủ để đưa ra khuyến nghị. Hãy phân loại ít nhất 10 loại rác.</p>
+        </div>
+      </div>
+
+      <!-- Report Summary -->
+      <div class="panel">
+        <div class="panel-header">
+          <h2>📝 Báo Cáo Tự Động</h2>
+          <button class="btn-secondary" onclick="exportCSV()">⬇ Xuất CSV</button>
+        </div>
+        <div class="report-box" id="reportBox">
+          <p class="muted">Chưa có dữ liệu báo cáo.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================== TAB: LOG ======================== -->
+  <section class="tab-content" id="tab-log">
+    <div class="panel">
+      <div class="panel-header">
+        <h2>📋 Nhật Ký Phân Loại</h2>
+        <div class="log-controls">
+          <input type="text" id="logSearch" placeholder="🔍 Tìm kiếm..." oninput="filterLog()" />
+          <button class="btn-secondary" onclick="exportCSV()">⬇ Xuất CSV</button>
+          <button class="btn-danger" onclick="clearLog()">🗑 Xóa tất cả</button>
+        </div>
+      </div>
+      <div class="table-wrapper">
+        <table class="log-table" id="logTable">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Thời gian</th>
+              <th>Loại rác</th>
+              <th>Độ tin cậy</th>
+              <th>Trạng thái</th>
+              <th>Thao tác</th>
+            </tr>
+          </thead>
+          <tbody id="logBody">
+            <tr><td colspan="6" class="empty-row">Chưa có dữ liệu phân loại.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================== TAB: ECO ======================== -->
+  <section class="tab-content" id="tab-eco">
+    <div class="eco-layout">
+
+      <!-- Carbon Footprint -->
+      <div class="panel eco-panel">
+        <div class="panel-header">
+          <h2>🌍 Dấu Chân Carbon</h2>
+        </div>
+        <div class="eco-stats-grid">
+          <div class="eco-stat">
+            <div class="eco-icon">🌳</div>
+            <div class="eco-num" id="treeSaved">0</div>
+            <div class="eco-label">Cây xanh tương đương</div>
+          </div>
+          <div class="eco-stat">
+            <div class="eco-icon">💨</div>
+            <div class="eco-num" id="co2Saved">0 kg</div>
+            <div class="eco-label">CO₂ giảm thiểu</div>
+          </div>
+          <div class="eco-stat">
+            <div class="eco-icon">⚡</div>
+            <div class="eco-num" id="energySaved">0 kWh</div>
+            <div class="eco-label">Năng lượng tiết kiệm</div>
+          </div>
+          <div class="eco-stat">
+            <div class="eco-icon">💧</div>
+            <div class="eco-num" id="waterSaved">0 L</div>
+            <div class="eco-label">Nước tiết kiệm</div>
+          </div>
+        </div>
+        <div class="eco-formula">
+          <h3>Công thức tính</h3>
+          <code>E = m × k</code>
+          <p>Trong đó: <strong>E</strong> = lượng phát thải giảm thiểu (kg CO₂), <strong>m</strong> = khối lượng rác (kg), <strong>k</strong> = hệ số quy đổi theo loại vật liệu</p>
+          <div class="k-table">
+            <div class="k-row"><span>🔵 Nhựa</span><span>k = 1.5 kg CO₂/kg</span></div>
+            <div class="k-row"><span>🟡 Giấy</span><span>k = 0.9 kg CO₂/kg</span></div>
+            <div class="k-row"><span>⚫ Kim loại</span><span>k = 2.0 kg CO₂/kg</span></div>
+            <div class="k-row"><span>🟤 Hữu cơ</span><span>k = 0.5 kg CO₂/kg</span></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Gamification -->
+      <div class="panel badges-panel">
+        <div class="panel-header">
+          <h2>🏆 Thành Tựu & Huy Hiệu</h2>
+        </div>
+        <div class="badges-grid" id="badgesGrid"></div>
+        <div class="leaderboard">
+          <h3>🥇 Bảng Xếp Hạng Đại Sứ Xanh</h3>
+          <div id="leaderboard"></div>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+</main>
+
+<!-- TOAST NOTIFICATION -->
+<div class="toast" id="toast"></div>
+
+<!-- SPEECH SYNTHESIS (invisible) -->
+<div id="speechArea" style="display:none"></div>
+
+<script src="script.js"></script>
+</body>
+</html>
